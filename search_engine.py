@@ -18,7 +18,7 @@ import database
 # In-memory book cache to eliminate expensive remote database transfers during searches
 _CACHE_BOOKS: Optional[List[Dict[str, Any]]] = None
 _CACHE_TIMESTAMP: float = 0.0
-_CACHE_TTL: float = 1800.0  # Keep warm in memory for 30 minutes (invalidated instantly on any write mutation)
+_CACHE_TTL: float = 15.0  # Short TTL so changes from the store app reflect quickly on the external portal
 _INVERTED_WORDS: Optional[Dict[str, List[int]]] = None
 _ID_MAP: Optional[Dict[str, List[int]]] = None
 
@@ -51,59 +51,6 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
     if not force_refresh and _CACHE_BOOKS is not None and (now - _CACHE_TIMESTAMP < _CACHE_TTL):
         return _CACHE_BOOKS
 
-    # FAST PATH 0: Local pre-baked snapshot for instant sub-300ms serverless cold boots
-    snapshot_path = os.path.join(os.path.dirname(__file__), "books_snapshot.pkl.gz")
-    if not force_refresh and os.path.exists(snapshot_path):
-        try:
-            import gzip, pickle
-            with gzip.open(snapshot_path, "rb") as f:
-                raw_rows = pickle.load(f)
-
-            indexed_books = []
-            inv_words = {}
-            id_map = {}
-
-            for idx, b in enumerate(raw_rows):
-                t = b.get("title") or ""
-                a = b.get("author") or ""
-                bid = b.get("book_id") or ""
-
-                nt = normalize_text(t)
-                na = normalize_text(a)
-                tw = tuple(nt.split())
-                aw = tuple(na.split())
-                cw = tw + aw
-
-                b["_nt"] = nt
-                b["_na"] = na
-                b["_tw"] = tw
-                b["_aw"] = aw
-                b["_cw"] = cw
-                b["_tws"] = frozenset(tw)
-                b["_aws"] = frozenset(aw)
-                b["_cws"] = frozenset(cw)
-                b["_id"] = bid.upper()
-                indexed_books.append(b)
-
-                if bid:
-                    ub = bid.upper()
-                    if ub not in id_map:
-                        id_map[ub] = []
-                    id_map[ub].append(idx)
-
-                for w in cw:
-                    if w not in inv_words:
-                        inv_words[w] = []
-                    inv_words[w].append(idx)
-
-            _CACHE_BOOKS = indexed_books
-            _INVERTED_WORDS = inv_words
-            _ID_MAP = id_map
-            _CACHE_TIMESTAMP = now
-            return _CACHE_BOOKS
-        except Exception as e:
-            print(f"Notice: books_snapshot load fell back to live query ({e})")
-
     # FAST PATH FOR TURSO CLOUD: Direct pipeline query with gzip compression bypasses slow ORM parsing
     turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
     turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
@@ -120,7 +67,7 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
                 "requests": [
                     {
                         "type": "execute",
-                        "stmt": {"sql": "SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position, location_english, status, selling_price, notes, is_external FROM books"}
+                        "stmt": {"sql": "SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position, location_english, status, selling_price, notes FROM books WHERE (is_external IS NULL OR is_external = 0)"}
                     },
                     {"type": "close"}
                 ]
@@ -195,54 +142,120 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
         except Exception as e:
             print(f"Notice: Turso fast path fell back to standard cursor ({e})")
 
-    # Standard cursor path
-    conn = database.get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position,
-               location_english, status, selling_price, notes, is_external
-        FROM books
-    """)
-    rows = cursor.fetchall()
-    conn.close()
+    # Standard cursor path (local SQLite or Turso ORM fallback)
+    try:
+        conn = database.get_db_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("""
+                SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position,
+                       location_english, status, selling_price, notes
+                FROM books
+                WHERE (is_external IS NULL OR is_external = 0)
+            """)
+        except Exception:
+            cursor.execute("""
+                SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position,
+                       location_english, status, selling_price, notes
+                FROM books
+            """)
+        rows = cursor.fetchall()
+        conn.close()
 
-    indexed_books = []
-    inv_words = {}
-    id_map = {}
+        indexed_books = []
+        inv_words = {}
+        id_map = {}
 
-    for idx, r in enumerate(rows):
-        b = dict(r)
-        nt = normalize_text(b.get("title") or "")
-        na = normalize_text(b.get("author") or "")
-        tw = tuple(nt.split())
-        aw = tuple(na.split())
-        cw = tw + aw
-        b["_nt"] = nt
-        b["_na"] = na
-        b["_tw"] = tw
-        b["_aw"] = aw
-        b["_cw"] = cw
-        b["_tws"] = frozenset(tw)
-        b["_aws"] = frozenset(aw)
-        b["_cws"] = frozenset(cw)
-        b["_id"] = (b.get("book_id") or "").upper()
-        indexed_books.append(b)
+        for idx, r in enumerate(rows):
+            b = dict(r)
+            nt = normalize_text(b.get("title") or "")
+            na = normalize_text(b.get("author") or "")
+            tw = tuple(nt.split())
+            aw = tuple(na.split())
+            cw = tw + aw
+            b["_nt"] = nt
+            b["_na"] = na
+            b["_tw"] = tw
+            b["_aw"] = aw
+            b["_cw"] = cw
+            b["_tws"] = frozenset(tw)
+            b["_aws"] = frozenset(aw)
+            b["_cws"] = frozenset(cw)
+            b["_id"] = (b.get("book_id") or "").upper()
+            indexed_books.append(b)
 
-        if b["_id"]:
-            if b["_id"] not in id_map:
-                id_map[b["_id"]] = []
-            id_map[b["_id"]].append(idx)
+            if b["_id"]:
+                if b["_id"] not in id_map:
+                    id_map[b["_id"]] = []
+                id_map[b["_id"]].append(idx)
 
-        for w in cw:
-            if w not in inv_words:
-                inv_words[w] = []
-            inv_words[w].append(idx)
+            for w in cw:
+                if w not in inv_words:
+                    inv_words[w] = []
+                inv_words[w].append(idx)
 
-    _CACHE_BOOKS = indexed_books
-    _INVERTED_WORDS = inv_words
-    _ID_MAP = id_map
-    _CACHE_TIMESTAMP = now
-    return _CACHE_BOOKS
+        _CACHE_BOOKS = indexed_books
+        _INVERTED_WORDS = inv_words
+        _ID_MAP = id_map
+        _CACHE_TIMESTAMP = now
+        return _CACHE_BOOKS
+    except Exception as e:
+        print(f"Notice: live DB query fell back to snapshot ({e})")
+
+    # Fallback: Local pre-baked snapshot if live DB is unavailable
+    snapshot_path = os.path.join(os.path.dirname(__file__), "books_snapshot.pkl.gz")
+    if os.path.exists(snapshot_path):
+        import gzip, pickle
+        with gzip.open(snapshot_path, "rb") as f:
+            raw_rows = pickle.load(f)
+
+        indexed_books = []
+        inv_words = {}
+        id_map = {}
+
+        for idx, b in enumerate(raw_rows):
+            if b.get("is_external") and int(b.get("is_external")) == 1:
+                continue
+
+            t = b.get("title") or ""
+            a = b.get("author") or ""
+            bid = b.get("book_id") or ""
+
+            nt = normalize_text(t)
+            na = normalize_text(a)
+            tw = tuple(nt.split())
+            aw = tuple(na.split())
+            cw = tw + aw
+
+            b["_nt"] = nt
+            b["_na"] = na
+            b["_tw"] = tw
+            b["_aw"] = aw
+            b["_cw"] = cw
+            b["_tws"] = frozenset(tw)
+            b["_aws"] = frozenset(aw)
+            b["_cws"] = frozenset(cw)
+            b["_id"] = bid.upper()
+            indexed_books.append(b)
+
+            if bid:
+                ub = bid.upper()
+                if ub not in id_map:
+                    id_map[ub] = []
+                id_map[ub].append(idx)
+
+            for w in cw:
+                if w not in inv_words:
+                    inv_words[w] = []
+                inv_words[w].append(idx)
+
+        _CACHE_BOOKS = indexed_books
+        _INVERTED_WORDS = inv_words
+        _ID_MAP = id_map
+        _CACHE_TIMESTAMP = now
+        return _CACHE_BOOKS
+
+    return []
 
 # Semantic dictionary for niche genres and concept queries (Req 2.3)
 SEMANTIC_TOPIC_MAP = {

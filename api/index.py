@@ -102,14 +102,14 @@ def _app_dispatch(environ, start_response):
             include_sold = query_params.get("include_sold", ["false"])[0].lower() in ("true", "1")
             limit = int(query_params.get("limit", [80])[0])
             results = search_engine.search_books(q, search_type=stype, include_sold=include_sold, limit=limit)
-            return json_response(start_response, results, cache_control="public, max-age=300, s-maxage=3600, stale-while-revalidate=86400")
+            return json_response(start_response, results)
 
         elif path == "/api/genres":
             try:
                 dist = search_engine.get_genre_distribution_cached()
             except Exception as e:
                 dist = database.get_genre_distribution()
-            return json_response(start_response, {"genres": dist}, cache_control="public, max-age=60, s-maxage=120, stale-while-revalidate=300")
+            return json_response(start_response, {"genres": dist})
 
         elif path == "/api/books/by-genre":
             genre = query_params.get("genre", [""])[0]
@@ -120,7 +120,7 @@ def _app_dispatch(environ, start_response):
             except Exception as e:
                 raw_books = database.get_books_by_genre(genre, available_only=avail_only, limit=limit)
                 grouped = search_engine.group_physical_copies(raw_books)
-            return json_response(start_response, {"genre": genre, "total_books": len(grouped), "books": grouped}, cache_control="public, max-age=30, s-maxage=60, stale-while-revalidate=120")
+            return json_response(start_response, {"genre": genre, "total_books": len(grouped), "books": grouped})
 
         elif path == "/api/books/cover":
             title = query_params.get("title", [""])[0]
@@ -137,7 +137,7 @@ def _app_dispatch(environ, start_response):
 
         elif path == "/api/stats":
             stats = database.get_inventory_stats()
-            return json_response(start_response, {"stats": stats}, cache_control="public, max-age=30, s-maxage=60, stale-while-revalidate=120")
+            return json_response(start_response, {"stats": stats})
 
         elif path == "/api/ask-recommendations":
             q = query_params.get("q", [""])[0]
