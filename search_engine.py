@@ -67,7 +67,7 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
                 "requests": [
                     {
                         "type": "execute",
-                        "stmt": {"sql": "SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position, location_english, status, selling_price, notes FROM books WHERE (is_external IS NULL OR is_external = 0)"}
+                        "stmt": {"sql": "SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position, location_english, status, selling_price, notes, is_external FROM books"}
                     },
                     {"type": "close"}
                 ]
@@ -149,9 +149,8 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
         try:
             cursor.execute("""
                 SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position,
-                       location_english, status, selling_price, notes
+                       location_english, status, selling_price, notes, is_external
                 FROM books
-                WHERE (is_external IS NULL OR is_external = 0)
             """)
         except Exception:
             cursor.execute("""
@@ -214,9 +213,6 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
         id_map = {}
 
         for idx, b in enumerate(raw_rows):
-            if b.get("is_external") and int(b.get("is_external")) == 1:
-                continue
-
             t = b.get("title") or ""
             a = b.get("author") or ""
             bid = b.get("book_id") or ""
