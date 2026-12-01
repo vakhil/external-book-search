@@ -3151,5 +3151,68 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
         pass
     return None
 
+def import_books_sync(upserts: List[Dict[str, Any]], deletes: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Upserts or deletes books pushed from book-store-advanced and invalidates the search cache."""
+    upserts = upserts or []
+    deletes = deletes or []
+    now_iso = datetime.now().isoformat()
+    upserted_count = 0
+    deleted_count = 0
+
+    with db_lock:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        for b in upserts:
+            bid = (b.get("book_id") or "").strip()
+            title = (b.get("title") or "").strip()
+            if not bid or not title:
+                continue
+            cursor.execute("SELECT id FROM books WHERE book_id = ?", (bid,))
+            existing = cursor.fetchone()
+            if existing:
+                cursor.execute("""
+                    UPDATE books SET
+                        title = ?, author = ?, genre = ?, simple_genre = ?, language = ?,
+                        rack = ?, column_num = ?, position = ?, location_english = ?,
+                        notes = ?, status = ?, selling_price = ?, image_url = ?, updated_at = ?
+                    WHERE book_id = ?
+                """, (
+                    title, b.get("author") or "Author", b.get("genre") or "", b.get("simple_genre") or "",
+                    b.get("language") or "English", b.get("rack"), b.get("column_num"), b.get("position"),
+                    b.get("location_english") or "", b.get("notes") or "", b.get("status") or "Available",
+                    b.get("selling_price"), b.get("image_url") or "", now_iso, bid
+                ))
+            else:
+                cursor.execute("""
+                    INSERT INTO books (
+                        book_id, title, author, genre, simple_genre, language,
+                        rack, column_num, position, location_english,
+                        notes, status, selling_price, image_url, is_external, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                """, (
+                    bid, title, b.get("author") or "Author", b.get("genre") or "", b.get("simple_genre") or "",
+                    b.get("language") or "English", b.get("rack"), b.get("column_num"), b.get("position"),
+                    b.get("location_english") or "", b.get("notes") or "", b.get("status") or "Available",
+                    b.get("selling_price"), b.get("image_url") or "", b.get("created_at") or now_iso, now_iso
+                ))
+            upserted_count += 1
+
+        for bid in deletes:
+            if not bid:
+                continue
+            cursor.execute("DELETE FROM books WHERE book_id = ?", (bid,))
+            deleted_count += 1
+
+        conn.commit()
+        conn.close()
+
+    try:
+        import search_engine
+        search_engine.invalidate_search_cache()
+    except Exception:
+        pass
+
+    return {"success": True, "upserted": upserted_count, "deleted": deleted_count}
+
 
 

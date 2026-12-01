@@ -152,6 +152,13 @@ def _app_dispatch(environ, start_response):
             result = advisor_engine.ask_advisor(q)
             return json_response(start_response, result)
 
+        elif path == "/api/sync/import-books":
+            body = read_json_body(environ)
+            upserts = body.get("upserts", [])
+            deletes = body.get("deletes", [])
+            res = database.import_books_sync(upserts=upserts, deletes=deletes)
+            return json_response(start_response, res)
+
     return json_response(start_response, {"error": "Endpoint not found or disabled in external search portal"}, 404)
 
 def app(environ, start_response):
