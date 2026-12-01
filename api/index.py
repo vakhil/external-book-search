@@ -18,13 +18,11 @@ import database
 import search_engine
 import advisor_engine
 
-# Prime and verify database on serverless cold-boot
+# Prime search engine cache on serverless cold-boot (skip blocking schema checks when Turso is already configured)
 try:
-    database.ensure_database_ready()
-    # Pre-warm search engine cache into RAM for instant searches
+    if not (os.environ.get("TURSO_DATABASE_URL", "").strip() and os.environ.get("TURSO_AUTH_TOKEN", "").strip()):
+        database.ensure_database_ready()
     search_engine.get_all_books_cached()
-    # Pre-warm 300-400 word summaries into RAM
-    advisor_engine.load_summaries_into_ram()
 except Exception as e:
     print(f"Serverless DB init notice: {e}")
 
@@ -158,6 +156,10 @@ def _app_dispatch(environ, start_response):
             deletes = body.get("deletes", [])
             res = database.import_books_sync(upserts=upserts, deletes=deletes)
             return json_response(start_response, res)
+
+        elif path == "/api/sync/invalidate-cache":
+            search_engine.invalidate_search_cache()
+            return json_response(start_response, {"success": True})
 
     return json_response(start_response, {"error": "Endpoint not found or disabled in external search portal"}, 404)
 

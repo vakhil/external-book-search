@@ -18,17 +18,19 @@ import database
 # In-memory book cache to eliminate expensive remote database transfers during searches
 _CACHE_BOOKS: Optional[List[Dict[str, Any]]] = None
 _CACHE_TIMESTAMP: float = 0.0
-_CACHE_TTL: float = 15.0  # Short TTL so changes from the store app reflect quickly on the external portal
+_CACHE_TTL: float = 300.0  # Keep warm in memory for 5 minutes (invalidated on sync/write)
 _INVERTED_WORDS: Optional[Dict[str, List[int]]] = None
 _ID_MAP: Optional[Dict[str, List[int]]] = None
+_QUERY_CACHE: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
 
 def invalidate_search_cache():
     """Invalidates the in-memory book inventory cache on writes."""
-    global _CACHE_BOOKS, _CACHE_TIMESTAMP, _INVERTED_WORDS, _ID_MAP
+    global _CACHE_BOOKS, _CACHE_TIMESTAMP, _INVERTED_WORDS, _ID_MAP, _QUERY_CACHE
     _CACHE_BOOKS = None
     _CACHE_TIMESTAMP = 0.0
     _INVERTED_WORDS = None
     _ID_MAP = None
+    _QUERY_CACHE.clear()
 
 def warm_cache():
     """Pre-loads the full book inventory into memory.
@@ -461,6 +463,11 @@ def search_books(
     norm_query = normalize_text(clean_query)
     all_books = get_all_books_cached()
 
+    cache_key = (norm_query, search_type, include_sold, include_recommendations, include_fuzzy, limit)
+    cached_res = _QUERY_CACHE.get(cache_key)
+    if cached_res is not None:
+        return cached_res
+
     # Step 1: Direct ID Match Check (e.g. BK-10151, 10151, or search_type in ('id', 'book_id'))
     is_id_search = search_type in ("id", "book_id") or clean_query.upper().startswith("BK-") or "BK-" in clean_query.upper()
     if is_id_search:
@@ -707,7 +714,7 @@ def search_books(
     possible_grouped = possible_grouped[:30]
     related_grouped = related_grouped[:30]
 
-    return {
+    res_payload = {
         "query": query,
         "search_type": search_type,
         "exact_matches": exact_grouped,
@@ -716,6 +723,10 @@ def search_books(
         "total_results": total_results,
         "total_exact_count": total_exact_count
     }
+    if len(_QUERY_CACHE) >= 500:
+        _QUERY_CACHE.clear()
+    _QUERY_CACHE[cache_key] = res_payload
+    return res_payload
 
 def ask_recommendations(question: str, top_n: int = 30) -> Dict[str, Any]:
     """
