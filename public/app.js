@@ -34,8 +34,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initial load
   fetchLightweightStats();
-  // Silently pre-warm search index on serverless container before user types
-  fetch('/api/search?q=a&limit=1').catch(() => {});
+  // Silently pre-warm instant client-side search index (also restores from localStorage immediately)
+  if (typeof initInstantSearchIndex === 'function') {
+    initInstantSearchIndex();
+  }
 });
 
 /* =========================================================================
@@ -282,6 +284,108 @@ function setupVoiceSearch() {
   };
 }
 
+let instantSearchIndex = null;
+const INSTANT_INDEX_STORAGE_KEY = 'bm_ext_instant_idx_v1';
+
+function _normSearchText(str) {
+  return String(str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function _buildInstantIndex(rawItems) {
+  if (!Array.isArray(rawItems)) return null;
+  return rawItems.map(item => {
+    const t = item[0] || '';
+    const a = item[1] || '';
+    const g = item[2] || '';
+    const c = Array.isArray(item[3]) ? item[3] : [];
+    const ids = c.map(x => String(x[0] || '').toUpperCase()).join(' ');
+    return { t, a, g, c, nt: _normSearchText(t), na: _normSearchText(a), ng: _normSearchText(g), ids };
+  });
+}
+
+async function refreshInstantSearchIndex() {
+  try {
+    const res = await fetch('/api/search/index');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && Array.isArray(data.items)) {
+      instantSearchIndex = _buildInstantIndex(data.items);
+      try { localStorage.setItem(INSTANT_INDEX_STORAGE_KEY, JSON.stringify(data.items)); } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+function initInstantSearchIndex() {
+  try {
+    const cached = localStorage.getItem(INSTANT_INDEX_STORAGE_KEY);
+    if (cached) {
+      instantSearchIndex = _buildInstantIndex(JSON.parse(cached));
+    }
+  } catch (e) {}
+  refreshInstantSearchIndex();
+}
+
+function runInstantLocalSearch(cleanQ, searchType, limit = 80) {
+  if (!instantSearchIndex || !cleanQ) return null;
+  const nq = _normSearchText(cleanQ);
+  if (!nq) return null;
+  const qWords = nq.split(' ').filter(Boolean);
+  const upQ = cleanQ.toUpperCase();
+  const isIdSearch = searchType === 'id' || searchType === 'book_id' || upQ.includes('BK-');
+
+  const scored = [];
+  for (let i = 0; i < instantSearchIndex.length; i++) {
+    const row = instantSearchIndex[i];
+    if (isIdSearch) {
+      if (row.ids.includes(upQ)) scored.push([0, row]);
+      continue;
+    }
+    const hay = searchType === 'author' ? row.na : (searchType === 'title' ? row.nt : `${row.nt} ${row.na} ${row.ng}`);
+    let score = -1;
+    if (hay === nq) score = 0;
+    else if (hay.startsWith(nq)) score = 1;
+    else if (hay.includes(nq)) score = 2;
+    else if (qWords.length > 1 && qWords.every(w => hay.includes(w))) score = 3;
+    if (score >= 0) scored.push([score, row]);
+  }
+
+  if (scored.length === 0) return null;
+  scored.sort((x, y) => x[0] - y[0] || x[1].t.localeCompare(y[1].t));
+  const totalExact = scored.length;
+  const exactMatches = scored.slice(0, limit).map(([, row]) => {
+    const copies = row.c.map(cp => ({
+      book_id: cp[0] || '',
+      rack: cp[1],
+      column_num: cp[2],
+      position: cp[3],
+      location_english: cp[4] || '',
+      status: cp[5] || 'Available'
+    }));
+    const first = copies[0] || {};
+    return {
+      title: row.t,
+      author: row.a,
+      genre: row.g,
+      simple_genre: row.g,
+      book_id: first.book_id || '',
+      status: first.status || 'Available',
+      available_count: copies.length,
+      copies_count: copies.length,
+      copies
+    };
+  });
+
+  return {
+    query: cleanQ,
+    search_type: searchType,
+    exact_matches: exactMatches,
+    possible_matches: [],
+    related_books: [],
+    total_results: totalExact,
+    total_exact_count: totalExact
+  };
+}
+
 function clearSearchCache() {
   clientSearchCache.clear();
 }
@@ -304,6 +408,14 @@ function performSearch(query) {
   const cacheKey = `${currentSearchType}:${cleanQ.toLowerCase()}`;
   if (clientSearchCache.has(cacheKey)) {
     renderSearchResults(clientSearchCache.get(cacheKey));
+    return;
+  }
+
+  // Instant <2ms client-side search when index is loaded
+  const instantData = runInstantLocalSearch(cleanQ, currentSearchType, 80);
+  if (instantData && instantData.exact_matches.length > 0) {
+    clientSearchCache.set(cacheKey, instantData);
+    renderSearchResults(instantData);
     return;
   }
 

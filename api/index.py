@@ -102,6 +102,10 @@ def _app_dispatch(environ, start_response):
             results = search_engine.search_books(q, search_type=stype, include_sold=include_sold, limit=limit)
             return json_response(start_response, results)
 
+        elif path == "/api/search/index":
+            items = search_engine.get_compact_search_index()
+            return json_response(start_response, {"items": items, "count": len(items)})
+
         elif path == "/api/genres":
             try:
                 dist = search_engine.get_genre_distribution_cached()
