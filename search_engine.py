@@ -983,7 +983,8 @@ def get_compact_search_index() -> List[List[Any]]:
                 c.get("column_num"),
                 c.get("position"),
                 c.get("location_english") or "",
-                c.get("status") or "Available"
+                c.get("status") or "Available",
+                int(c.get("is_external") or 0)
             ]
             for c in (g.get("copies") or [])
         ]

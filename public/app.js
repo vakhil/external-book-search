@@ -285,7 +285,7 @@ function setupVoiceSearch() {
 }
 
 let instantSearchIndex = null;
-const INSTANT_INDEX_STORAGE_KEY = 'bm_ext_instant_idx_v1';
+const INSTANT_INDEX_STORAGE_KEY = 'bm_ext_instant_idx_v2';
 
 function _normSearchText(str) {
   return String(str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -359,7 +359,8 @@ function runInstantLocalSearch(cleanQ, searchType, limit = 80) {
       column_num: cp[2],
       position: cp[3],
       location_english: cp[4] || '',
-      status: cp[5] || 'Available'
+      status: cp[5] || 'Available',
+      is_external: Number(cp[6] || 0)
     }));
     const first = copies[0] || {};
     return {
@@ -369,6 +370,7 @@ function runInstantLocalSearch(cleanQ, searchType, limit = 80) {
       simple_genre: row.g,
       book_id: first.book_id || '',
       status: first.status || 'Available',
+      is_external: Number(first.is_external || 0),
       available_count: copies.length,
       copies_count: copies.length,
       copies
