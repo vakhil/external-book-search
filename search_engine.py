@@ -53,6 +53,60 @@ def get_all_books_cached(force_refresh: bool = False) -> List[Dict[str, Any]]:
     if not force_refresh and _CACHE_BOOKS is not None and (now - _CACHE_TIMESTAMP < _CACHE_TTL):
         return _CACHE_BOOKS
 
+    # FAST PATH FOR NEON POSTGRES: Single connection query when DATABASE_URL / POSTGRES_URL is set
+    pg_url = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
+    if pg_url.startswith("postgres://") or pg_url.startswith("postgresql://"):
+        try:
+            conn = database.get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, book_id, title, author, genre, simple_genre, rack, column_num, position,
+                       location_english, status, selling_price, notes, is_external
+                FROM books
+            """)
+            rows = cursor.fetchall()
+            conn.close()
+
+            indexed_books = []
+            inv_words = {}
+            id_map = {}
+
+            for idx, r in enumerate(rows):
+                b = dict(r)
+                nt = normalize_text(b.get("title") or "")
+                na = normalize_text(b.get("author") or "")
+                tw = tuple(nt.split())
+                aw = tuple(na.split())
+                cw = tw + aw
+                b["_nt"] = nt
+                b["_na"] = na
+                b["_tw"] = tw
+                b["_aw"] = aw
+                b["_cw"] = cw
+                b["_tws"] = frozenset(tw)
+                b["_aws"] = frozenset(aw)
+                b["_cws"] = frozenset(cw)
+                b["_id"] = (b.get("book_id") or "").upper()
+                indexed_books.append(b)
+
+                if b["_id"]:
+                    if b["_id"] not in id_map:
+                        id_map[b["_id"]] = []
+                    id_map[b["_id"]].append(idx)
+
+                for w in cw:
+                    if w not in inv_words:
+                        inv_words[w] = []
+                    inv_words[w].append(idx)
+
+            _CACHE_BOOKS = indexed_books
+            _INVERTED_WORDS = inv_words
+            _ID_MAP = id_map
+            _CACHE_TIMESTAMP = now
+            return _CACHE_BOOKS
+        except Exception as e:
+            print(f"Notice: Neon Postgres fast path fell back ({e})")
+
     # FAST PATH FOR TURSO CLOUD: Direct pipeline query with gzip compression bypasses slow ORM parsing
     turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
     turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()

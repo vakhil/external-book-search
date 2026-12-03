@@ -234,6 +234,11 @@ def get_db_connection() -> Any:
     """
     global _turso_singleton
 
+    pg_url = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
+    if pg_url.startswith("postgres://") or pg_url.startswith("postgresql://"):
+        import postgres_client
+        return postgres_client.connect(pg_url)
+
     turso_url = os.environ.get("TURSO_DATABASE_URL", "").strip()
     turso_token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
 
