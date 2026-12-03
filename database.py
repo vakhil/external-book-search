@@ -2236,7 +2236,7 @@ def get_unassigned_books(query: str = "", limit: int = 200, offset: int = 0) -> 
     base_sql = """
         SELECT * FROM books 
         WHERE (rack IS NULL OR column_num IS NULL OR position IS NULL 
-               OR rack = '' OR column_num = '' OR position = '' OR lower(rack) = 'unassigned')
+               OR CAST(rack AS TEXT) = '' OR CAST(column_num AS TEXT) = '' OR CAST(position AS TEXT) = '' OR lower(CAST(rack AS TEXT)) = 'unassigned')
     """
     params = []
 
@@ -2651,11 +2651,11 @@ def get_inventory_stats() -> Dict[str, Any]:
     cursor.execute("""
         SELECT COUNT(*) FROM books 
         WHERE (rack IS NULL OR column_num IS NULL OR position IS NULL 
-               OR rack = '' OR column_num = '' OR position = '' OR lower(rack) = 'unassigned')
+               OR CAST(rack AS TEXT) = '' OR CAST(column_num AS TEXT) = '' OR CAST(position AS TEXT) = '' OR lower(CAST(rack AS TEXT)) = 'unassigned')
     """)
     unassigned_count = cursor.fetchone()[0]
 
-    cursor.execute("SELECT COUNT(DISTINCT rack) FROM books WHERE rack IS NOT NULL AND rack != '' AND lower(rack) != 'unassigned'")
+    cursor.execute("SELECT COUNT(DISTINCT rack) FROM books WHERE rack IS NOT NULL AND CAST(rack AS TEXT) != '' AND lower(CAST(rack AS TEXT)) != 'unassigned'")
     rack_count = cursor.fetchone()[0]
 
     cursor.execute("SELECT COUNT(*) FROM sales_transactions WHERE (status IS NULL OR status != 'REVERTED')")
